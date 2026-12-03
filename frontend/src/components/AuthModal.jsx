@@ -1,160 +1,269 @@
-import { useState, useEffect } from 'react';
-import { Lock, Mail, User, TrendingUp, ArrowLeft } from 'lucide-react';
+import { useState } from 'react';
+import { TrendingUp, ArrowLeft, ShieldCheck, MailCheck, Smartphone } from 'lucide-react';
 
-const API_BASE = 'http://localhost:5000/api';
+const API_BASE = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
 
 export default function AuthModal({ initialMode = 'login', onBack, onAuthSuccess }) {
-  const [isRegister, setIsRegister] = useState(initialMode === 'register');
+  const [mode, setMode] = useState(initialMode);
+  const [step, setStep] = useState('CREDENTIALS'); // 'CREDENTIALS' | 'OTP'
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
+  const [mobile, setMobile] = useState('');
+  const [identifier, setIdentifier] = useState(''); // Email or Mobile for Login
+  const [otpKey, setOtpKey] = useState('');
   const [password, setPassword] = useState('');
+  const [otp, setOtp] = useState('');
+  const [infoMsg, setInfoMsg] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  useEffect(() => {
-    setIsRegister(initialMode === 'register');
-  }, [initialMode]);
-
-  const handleSubmit = async (e) => {
+  const handleCredentialsSubmit = async (e) => {
     e.preventDefault();
     setError('');
+    setInfoMsg('');
     setLoading(true);
 
-    const endpoint = isRegister ? '/auth/register' : '/auth/login';
-    const payload = isRegister ? { name, email, password } : { email, password };
-
     try {
+      const endpoint = mode === 'login' ? '/auth/login' : '/auth/register';
+      const body =
+        mode === 'login'
+          ? { identifier, password }
+          : { name, email, mobile, password };
+
       const res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(body),
       });
       const data = await res.json();
 
       if (!res.ok) {
         setError(data.error || 'Authentication failed');
+      } else if (data.otpRequired) {
+        setOtpKey(data.identifier || email);
+        setStep('OTP');
+        setInfoMsg(
+          data.devOtpHint
+            ? `${data.message} — Test OTP: ${data.devOtpHint}`
+            : data.message
+        );
+      } else if (data.token) {
+        localStorage.setItem('tp_token', data.token);
+        localStorage.setItem('tp_user', JSON.stringify(data.user));
+        onAuthSuccess(data.token, data.user);
+      }
+    } catch {
+      setError('Cannot connect to backend server.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const handleVerifyOtp = async (e) => {
+    e.preventDefault();
+    setError('');
+    setLoading(true);
+
+    try {
+      const res = await fetch(`${API_BASE}/auth/verify-otp`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: otpKey, otp }),
+      });
+      const data = await res.json();
+
+      if (!res.ok) {
+        setError(data.error || 'Invalid OTP');
       } else {
         localStorage.setItem('tp_token', data.token);
         localStorage.setItem('tp_user', JSON.stringify(data.user));
         onAuthSuccess(data.token, data.user);
       }
     } catch {
-      setError('Cannot connect to server. Make sure backend (port 5000) is running.');
+      setError('OTP verification failed.');
     } finally {
       setLoading(false);
     }
   };
 
   return (
-    <div className="min-h-screen bg-[#060b10] flex items-center justify-center p-4">
-      <div className="w-full max-w-md bg-[#0c141d] border border-emerald-500/30 rounded-2xl p-7 space-y-6 shadow-2xl shadow-emerald-500/10">
-        {onBack && (
-          <button
-            type="button"
-            onClick={onBack}
-            className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-400 hover:text-emerald-400 cursor-pointer"
-          >
-            <ArrowLeft className="w-3.5 h-3.5" />
-            Back to Welcome Page
-          </button>
-        )}
+    <div className="min-h-screen bg-[#0b0f17] text-slate-100 flex items-center justify-center p-4">
+      <div className="w-full max-w-md glass-card rounded-2xl p-7 space-y-6 shadow-2xl">
+        <button
+          onClick={onBack}
+          className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-400 hover:text-white cursor-pointer"
+        >
+          <ArrowLeft className="w-4 h-4" />
+          Back to Home
+        </button>
 
-        <div className="text-center space-y-1.5">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 mb-1">
-            <TrendingUp className="w-6 h-6" />
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-500 flex items-center justify-center text-slate-950 font-bold">
+            <TrendingUp className="w-5 h-5" />
           </div>
-          <h1 className="text-2xl font-black text-white">
-            StockTrader <span className="text-[#00e676]">Pro</span>
-          </h1>
-          <p className="text-xs text-slate-400">
-            {isRegister
-              ? 'Create your Paper Trading Account & get ₹2,00,000 Virtual Cash'
-              : 'Login to access your Live NSE Paper Trading Dashboard'}
-          </p>
+          <div>
+            <h1 className="text-xl font-bold text-white">
+              InvestIQ <span className="text-emerald-400">Pro</span>
+            </h1>
+            <p className="text-xs text-slate-400">Email + Mobile 2FA OTP Protected Terminal</p>
+          </div>
         </div>
 
         {error && (
-          <div className="bg-rose-500/15 border border-rose-500/40 text-rose-400 text-xs font-semibold px-3.5 py-2.5 rounded-xl">
+          <div className="bg-rose-500/15 border border-rose-500/40 text-rose-300 text-xs font-semibold px-3.5 py-2.5 rounded-xl">
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} className="space-y-4">
-          {isRegister && (
-            <div>
-              <label className="text-xs font-bold text-slate-300 block mb-1">Full Name</label>
-              <div className="relative">
-                <User className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+        {infoMsg && (
+          <div className="bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-xs font-semibold px-3.5 py-2.5 rounded-xl flex items-center gap-2">
+            <MailCheck className="w-4 h-4 shrink-0" />
+            <span>{infoMsg}</span>
+          </div>
+        )}
+
+        {step === 'CREDENTIALS' ? (
+          <form onSubmit={handleCredentialsSubmit} className="space-y-4 text-xs">
+            {mode === 'register' ? (
+              <>
+                <div>
+                  <label className="text-slate-300 font-semibold block mb-1">Full Name</label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Himanshu Kumar"
+                    className="w-full bg-slate-900 border border-white/15 focus:border-emerald-400 rounded-xl px-3.5 py-2.5 text-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-slate-300 font-semibold block mb-1">Email Address</label>
+                  <input
+                    type="email"
+                    required
+                    value={email}
+                    onChange={(e) => setEmail(e.target.value)}
+                    placeholder="you@example.com"
+                    className="w-full bg-slate-900 border border-white/15 focus:border-emerald-400 rounded-xl px-3.5 py-2.5 text-white focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-slate-300 font-semibold block mb-1">
+                    Mobile Number (10-Digit India)
+                  </label>
+                  <div className="flex items-center bg-slate-900 border border-white/15 focus-within:border-emerald-400 rounded-xl overflow-hidden">
+                    <span className="px-3 py-2.5 bg-white/5 text-slate-300 font-bold border-r border-white/10 inline-flex items-center gap-1">
+                      <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
+                      +91
+                    </span>
+                    <input
+                      type="tel"
+                      maxLength={10}
+                      required
+                      value={mobile}
+                      onChange={(e) => setMobile(e.target.value.replace(/\D/g, ''))}
+                      placeholder="9876543210"
+                      className="w-full bg-transparent px-3 py-2.5 text-white focus:outline-none"
+                    />
+                  </div>
+                </div>
+              </>
+            ) : (
+              <div>
+                <label className="text-slate-300 font-semibold block mb-1">
+                  Email Address or 10-Digit Mobile Number
+                </label>
                 <input
                   type="text"
                   required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Himanshu Kumar"
-                  className="w-full bg-[#060b10] border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                  value={identifier}
+                  onChange={(e) => setIdentifier(e.target.value)}
+                  placeholder="you@example.com or 9876543210"
+                  className="w-full bg-slate-900 border border-white/15 focus:border-emerald-400 rounded-xl px-3.5 py-2.5 text-white focus:outline-none"
                 />
               </div>
-            </div>
-          )}
+            )}
 
-          <div>
-            <label className="text-xs font-bold text-slate-300 block mb-1">Email Address</label>
-            <div className="relative">
-              <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
-              <input
-                type="email"
-                required
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="himanshu@stocktrader.in"
-                className="w-full bg-[#060b10] border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
-              />
-            </div>
-          </div>
-
-          <div>
-            <label className="text-xs font-bold text-slate-300 block mb-1">Password</label>
-            <div className="relative">
-              <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-3" />
+            <div>
+              <label className="text-slate-300 font-semibold block mb-1">Password</label>
               <input
                 type="password"
                 required
-                minLength={4}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full bg-[#060b10] border border-slate-700 rounded-xl pl-9 pr-3 py-2.5 text-sm text-white focus:outline-none focus:border-emerald-500"
+                placeholder="Minimum 6 characters"
+                className="w-full bg-slate-900 border border-white/15 focus:border-emerald-400 rounded-xl px-3.5 py-2.5 text-white focus:outline-none"
               />
             </div>
-          </div>
 
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3 rounded-xl bg-[#00e676] hover:bg-emerald-400 text-slate-950 font-black text-sm transition-all cursor-pointer disabled:opacity-50"
-          >
-            {loading
-              ? 'Please wait...'
-              : isRegister
-              ? 'Create Account & Claim ₹2,00,000'
-              : 'Login to Dashboard'}
-          </button>
-        </form>
+            <button
+              type="submit"
+              disabled={loading}
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50"
+            >
+              {loading
+                ? 'Sending Email & Mobile OTP...'
+                : mode === 'login'
+                ? 'Send Login OTP (Email + Mobile) →'
+                : 'Register & Send OTP →'}
+            </button>
 
-        <div className="text-center pt-2 border-t border-slate-800">
-          <button
-            type="button"
-            onClick={() => {
-              setIsRegister(!isRegister);
-              setError('');
-            }}
-            className="text-xs font-bold text-emerald-400 hover:underline cursor-pointer"
-          >
-            {isRegister
-              ? 'Already have an account? Login here'
-              : "Don't have an account? Sign Up for Free"}
-          </button>
-        </div>
+            <p className="text-center text-slate-400 pt-1">
+              {mode === 'login' ? "Don't have an account? " : 'Already have an account? '}
+              <button
+                type="button"
+                onClick={() => {
+                  setMode(mode === 'login' ? 'register' : 'login');
+                  setError('');
+                }}
+                className="text-emerald-400 font-bold hover:underline cursor-pointer"
+              >
+                {mode === 'login' ? 'Register Free' : 'Sign In'}
+              </button>
+            </p>
+          </form>
+        ) : (
+          <form onSubmit={handleVerifyOtp} className="space-y-4 text-xs">
+            <div>
+              <label className="text-slate-300 font-semibold block mb-1">
+                Enter 6-Digit OTP sent to your Email & Mobile
+              </label>
+              <input
+                type="text"
+                maxLength={6}
+                required
+                value={otp}
+                onChange={(e) => setOtp(e.target.value.replace(/\D/g, ''))}
+                placeholder="123456"
+                className="w-full bg-slate-900 border border-emerald-400/50 rounded-xl px-4 py-3 text-center text-xl font-bold tracking-[0.4em] text-white focus:outline-none"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loading || otp.length !== 6}
+              className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs cursor-pointer disabled:opacity-50 inline-flex items-center justify-center gap-1.5"
+            >
+              <ShieldCheck className="w-4 h-4" />
+              {loading ? 'Verifying OTP...' : 'Verify OTP & Enter InvestIQ Pro'}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setStep('CREDENTIALS');
+                setOtp('');
+                setError('');
+              }}
+              className="w-full text-center text-slate-400 hover:text-white text-[11px] cursor-pointer"
+            >
+              ← Change Details or Resend OTP
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );
