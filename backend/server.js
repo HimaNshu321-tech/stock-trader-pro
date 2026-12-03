@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import { WebSocketServer } from 'ws';
@@ -50,7 +51,7 @@ const wss = new WebSocketServer({ server });
 
 const PORT = process.env.PORT || 5000;
 const JWT_SECRET = process.env.JWT_SECRET || 'investiq_pro_super_secret_key_2026';
-const MONGO_URI = process.env.MONGO_URI || 'mongodb://127.0.0.1:27017/investiq_pro';
+const MONGO_URI = (process.env.MONGO_URI || '').trim();
 
 const yahooFinance =
   typeof YahooFinancePkg === 'function'
@@ -71,18 +72,25 @@ app.use('/api', apiLimiter);
 // =========================================================================
 // DATABASE & IN-MEMORY FALLBACK STORE
 // =========================================================================
-let useMemoryFallback = false;
+let useMemoryFallback = !MONGO_URI;
 const memoryUsers = [];
 const memoryAccounts = {};
 const memoryOrders = {};
 
-mongoose
-  .connect(MONGO_URI)
-  .then(() => console.log('Connected to MongoDB (investiq_pro)'))
-  .catch(() => {
-    useMemoryFallback = true;
-    console.log('MongoDB not running locally -> Running in Fast In-Memory Store Mode');
-  });
+if (MONGO_URI) {
+  mongoose
+    .connect(MONGO_URI)
+    .then(() => {
+      useMemoryFallback = false;
+      console.log('Connected to MongoDB (investiq_pro)');
+    })
+    .catch(() => {
+      useMemoryFallback = true;
+      console.log('MongoDB connection unavailable -> Running in Fast In-Memory Store Mode');
+    });
+} else {
+  console.log('MONGO_URI not set -> Running in Fast In-Memory Store Mode');
+}
 
 let REAL_NSE_BSE_CACHE = {};
 
@@ -151,6 +159,18 @@ function authMiddleware(req, res, next) {
   } catch {
     return res.status(401).json({ error: 'Session expired. Please login again.' });
   }
+}
+
+function findMemoryUserByIdentifier(rawId) {
+  const trimmed = String(rawId || '').trim();
+  const isEmail = trimmed.includes('@');
+  const cleanEmail = isEmail ? trimmed.toLowerCase() : '';
+  const cleanMobile = !isEmail ? normalizeMobile(trimmed) : '';
+
+  return memoryUsers.find((u) => {
+    if (isEmail) return u.email === cleanEmail;
+    return cleanMobile.length === 10 && normalizeMobile(u.mobile) === cleanMobile;
+  });
 }
 
 async function getOrCreateAccount(userId, name = 'Investor') {
@@ -234,9 +254,10 @@ app.get('/', (req, res) => {
 app.post('/api/auth/register', authLimiter, async (req, res) => {
   try {
     const { name, email, mobile, password } = req.body || {};
-    const cleanName = (name || '').trim();
-    const cleanEmail = (email || '').toLowerCase().trim();
+    const cleanName = String(name || '').trim();
+    const cleanEmail = String(email || '').toLowerCase().trim();
     const cleanMobile = normalizeMobile(mobile || '');
+    const rawPassword = String(password || '');
 
     if (cleanName.length < 2) {
       return res.status(400).json({ error: 'Full name must be at least 2 characters.' });
@@ -247,14 +268,17 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
     if (cleanMobile.length !== 10) {
       return res.status(400).json({ error: 'Please enter a valid 10-digit Indian mobile number.' });
     }
-    if (!password || password.length < 6) {
+    if (rawPassword.length < 6) {
       return res.status(400).json({ error: 'Password must be at least 6 characters.' });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 12);
+    const hashedPassword = await bcrypt.hash(rawPassword, 12);
 
     if (useMemoryFallback) {
-      if (memoryUsers.some((u) => u.email === cleanEmail || u.mobile === cleanMobile)) {
+      const duplicate = memoryUsers.some(
+        (u) => u.email === cleanEmail || normalizeMobile(u.mobile) === cleanMobile
+      );
+      if (duplicate) {
         return res.status(400).json({ error: 'Email or Mobile Number already registered.' });
       }
       const userId = `user_${Date.now()}`;
@@ -323,23 +347,31 @@ app.post('/api/auth/register', authLimiter, async (req, res) => {
 // Login accepts EITHER Email OR 10-Digit Mobile Number
 app.post('/api/auth/login', authLimiter, async (req, res) => {
   try {
-    const { identifier, email, password } = req.body || {};
-    const rawId = (identifier || email || '').trim();
+    const { identifier, email, mobile, password } = req.body || {};
+    const rawId = String(identifier || email || mobile || '').trim();
+    const rawPassword = String(password || '');
+
+    if (!rawId || !rawPassword) {
+      return res.status(400).json({ error: 'Enter your Email or Mobile Number and Password.' });
+    }
+
     const isEmail = rawId.includes('@');
     const cleanEmail = isEmail ? rawId.toLowerCase() : '';
     const cleanMobile = !isEmail ? normalizeMobile(rawId) : '';
 
-    if (!rawId || !password) {
-      return res.status(400).json({ error: 'Enter your Email or Mobile Number and Password.' });
+    if (!isEmail && cleanMobile.length !== 10) {
+      return res.status(400).json({ error: 'Enter a valid Email or 10-digit Mobile Number.' });
     }
 
     let matchedUser = null;
     if (useMemoryFallback) {
-      const user = memoryUsers.find((u) =>
-        isEmail ? u.email === cleanEmail : u.mobile === cleanMobile
-      );
-      if (!user || !(await bcrypt.compare(password, user.password))) {
-        return res.status(401).json({ error: 'Invalid credentials. Check Email/Mobile & Password.' });
+      const user = findMemoryUserByIdentifier(rawId);
+      if (!user) {
+        return res.status(401).json({ error: 'Account not found. Please click Register Free first.' });
+      }
+      const passwordOk = await bcrypt.compare(rawPassword, user.password);
+      if (!passwordOk) {
+        return res.status(401).json({ error: 'Incorrect password. Please try again.' });
       }
       matchedUser = {
         userId: user.userId,
@@ -349,8 +381,12 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
       };
     } else {
       const user = await User.findOne(isEmail ? { email: cleanEmail } : { mobile: cleanMobile });
-      if (!user || !(await bcrypt.compare(password, user.password))) {
-        return res.status(401).json({ error: 'Invalid credentials. Check Email/Mobile & Password.' });
+      if (!user) {
+        return res.status(401).json({ error: 'Account not found. Please click Register Free first.' });
+      }
+      const passwordOk = await bcrypt.compare(rawPassword, user.password);
+      if (!passwordOk) {
+        return res.status(401).json({ error: 'Incorrect password. Please try again.' });
       }
       matchedUser = {
         userId: user._id.toString(),
@@ -384,7 +420,7 @@ app.post('/api/auth/login', authLimiter, async (req, res) => {
 app.post('/api/auth/verify-otp', authLimiter, async (req, res) => {
   try {
     const { identifier, email, otp } = req.body || {};
-    const key = (identifier || email || '').trim();
+    const key = String(identifier || email || '').trim();
     const check = verifyStoredOTP(key, otp || '');
     if (!check.ok) {
       return res.status(400).json({ error: check.error });
